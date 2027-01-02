@@ -20,6 +20,9 @@ def parse_timestamp(title_attr):
 
     try:
         # Parse the string and make it timezone-aware (assuming UTC)
+        if title_attr.startswith("Updated "):
+            # The current search page supplies a date without a time.
+            return datetime.strptime(title_attr, "Updated %B %d, %Y").replace(tzinfo=timezone.utc)
         dt_naive = datetime.strptime(title_attr, "%b %d, %Y %I:%M %p %Z")
         dt_aware = dt_naive.replace(tzinfo=timezone.utc)
         return dt_aware
@@ -50,29 +53,37 @@ def create_base_feed_and_entries(soup, base_url):
 
     # Find all model items
     models = soup.find_all("li", attrs={"x-test-model": True})
+    if not models:
+        models = soup.find_all("a", href=lambda href: href and href.startswith("/library/"))
+        models = [model for model in models if model.find("h2")]
     entries_data = []
 
     for model in models:
         entry = ET.Element("entry")
 
         # Get the model name
-        title_elem = model.find("span", attrs={"x-test-search-response-title": True})
-        title = title_elem.text if title_elem else "Unknown Model"
+        title_elem = model.find("span", attrs={"x-test-search-response-title": True}) or model.find("h2")
+        title = title_elem.get_text(strip=True) if title_elem else "Unknown Model"
         ET.SubElement(entry, "title").text = title
 
         # Get the model URL
-        href = model.find("a")["href"] if model.find("a") else ""
+        link = model if model.name == "a" else model.find("a")
+        href = link.get("href", "") if link else ""
         model_url = urljoin(base_url, href)
         ET.SubElement(entry, "id").text = model_url
         ET.SubElement(entry, "link", href=model_url)
 
         # Get the model description
         description_elem = model.find("p", class_="max-w-lg")
+        if description_elem is None and model.name == "a":
+            description_elem = model.find("p")
         description = description_elem.text.strip() if description_elem else ""
         ET.SubElement(entry, "summary").text = description
 
         # Get updated time from the title attribute
         date_span = model.find("span", class_="flex items-center", title=True)
+        if date_span is None:
+            date_span = model.find("span", title=lambda title: title and title.startswith("Updated "))
         title_attr = date_span.get("title") if date_span else None
         # Parse timestamp into a datetime object for sorting
         updated_dt = parse_timestamp(title_attr)
@@ -86,6 +97,9 @@ def create_base_feed_and_entries(soup, base_url):
 
         # Get capabilities as categories
         capabilities = model.find_all("span", attrs={"x-test-capability": True})
+        if model.name == "a" and not capabilities:
+            capabilities = [span for span in model.find_all("span")
+                            if span.get_text(strip=True) in {"vision", "tools", "thinking", "cloud", "embedding"}]
         for capability in capabilities:
             ET.SubElement(entry, "category", term=capability.text.strip())
 
@@ -183,6 +197,9 @@ def html_to_atom(url):
 
         # Create the base feed structure and extract entries with timestamps
         base_feed_element, entries_data = create_base_feed_and_entries(soup, base_url)
+
+        if not entries_data:
+            raise ValueError("No models found in the search page; refusing to overwrite the feeds")
 
         # Sort entries by updated timestamp, most recent first
         entries_data.sort(key=lambda item: item[0], reverse=True)
