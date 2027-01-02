@@ -1,9 +1,14 @@
+import os
+import tempfile
 import unittest
 from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import patch
 
 from bs4 import BeautifulSoup
+from click.testing import CliRunner
 
-from to_atom import create_base_feed_and_entries
+from to_atom import create_base_feed_and_entries, html_to_atom
 
 
 class FeedParsingTests(unittest.TestCase):
@@ -23,6 +28,26 @@ class FeedParsingTests(unittest.TestCase):
         self.assertEqual(entry.findtext("id"), "https://ollama.com/library/example")
         self.assertEqual(entry.findtext("summary"), "Example description")
         self.assertEqual(entry.find("category").get("term"), "vision")
+
+    def test_empty_page_does_not_overwrite_existing_feeds(self):
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as directory:
+            previous = os.getcwd()
+            try:
+                os.chdir(directory)
+                full = Path("atom.xml")
+                recent = Path("atom-recent-20.xml")
+                full.write_text("existing full feed", encoding="utf-8")
+                recent.write_text("existing recent feed", encoding="utf-8")
+                with patch("to_atom.requests.get") as get:
+                    get.return_value.text = "<html><body>No models</body></html>"
+                    result = runner.invoke(html_to_atom, ["https://ollama.com/search"])
+                self.assertNotEqual(result.exit_code, 0)
+                self.assertIn("No models found", result.output)
+                self.assertEqual(full.read_text(encoding="utf-8"), "existing full feed")
+                self.assertEqual(recent.read_text(encoding="utf-8"), "existing recent feed")
+            finally:
+                os.chdir(previous)
 
     def test_legacy_search_card(self):
         soup = BeautifulSoup("""
